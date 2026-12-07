@@ -1,5 +1,6 @@
 import csv
 import re
+from calendar import monthrange
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -632,6 +633,12 @@ def _leer_csv_bac(archivo):
                 descripcion, None, "Fecha inválida",
             )
             continue
+        if fechas and fecha_normalizada[:7] != fechas[0][:7]:
+            raise ErrorOperacion(
+                "⚠️ El estado de BAC contiene movimientos de varios meses. "
+                "Exporta un estado de un solo mes para conciliar."
+            )
+        fechas.append(fecha_normalizada)
         indice_balance = columnas.get("balance de transacción")
         saldo_movimiento = (
             convertir_monto(fila[indice_balance])
@@ -660,7 +667,6 @@ def _leer_csv_bac(archivo):
                 descripcion, monto, detalle,
             )
             continue
-        fechas.append(fecha_normalizada)
         movimiento = {
             "Num_cheque": referencia,
             "fecha": fecha,
@@ -676,13 +682,16 @@ def _leer_csv_bac(archivo):
             movimiento["tipo"] = "DP"
             depositos.append(movimiento)
 
-    fecha_inicio = min(fechas) if fechas else None
-    if fecha_fin:
-        # La interfaz concilia meses completos aunque el primer movimiento
-        # bancario haya ocurrido varios días después del inicio del mes.
-        fecha_inicio = (
-            datetime.fromisoformat(fecha_fin).date().replace(day=1).isoformat()
-        )
+    fecha_inicio = None
+    fecha_periodo = fechas[0] if fechas else fecha_fin
+    if fecha_periodo:
+        fecha_mes = datetime.fromisoformat(fecha_periodo).date()
+        fecha_inicio = fecha_mes.replace(day=1).isoformat()
+        # La cabecera puede mostrar la fecha de descarga de otro mes.
+        # Los movimientos identifican el mes; no tienen que llegar al último día.
+        if not fecha_fin or fecha_fin[:7] != fecha_periodo[:7]:
+            ultimo_dia = monthrange(fecha_mes.year, fecha_mes.month)[1]
+            fecha_fin = fecha_mes.replace(day=ultimo_dia).isoformat()
     # En exportaciones históricas de BAC, "Saldo en Libros" puede reflejar el
     # saldo al descargar el archivo. El balance de la última transacción sí
     # corresponde al corte y cuadra con el saldo inicial y los movimientos.
@@ -704,7 +713,7 @@ def _leer_csv_bac(archivo):
         "cuenta_numero": cuenta_numero,
         "cuenta_nombre": cuenta_nombre,
         "fecha_inicio": fecha_inicio,
-        "fecha_fin": fecha_fin or (max(fechas) if fechas else None),
+        "fecha_fin": fecha_fin,
         "moneda": "GTQ" if moneda_bac in {"QTZ", "GTQ"} else moneda_bac,
         "saldo_inicial": saldo_inicial,
         "saldo_final": saldo_corte,

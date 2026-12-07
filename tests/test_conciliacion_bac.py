@@ -1,10 +1,14 @@
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from conciliador import analytics, operations as main
 
 
-def crear_estado_bac(ruta, movimientos=None, saldo_libros="125.00"):
+def crear_estado_bac(
+    ruta, movimientos=None, saldo_libros="125.00", fecha_cabecera="30/06/2026"
+):
     if movimientos is None:
         movimientos = [
             "01/06/2026, 437706449, DP, DEPOSITO EN EFECTIVO, 0.00, 50.00, 150.00",
@@ -14,7 +18,7 @@ def crear_estado_bac(ruta, movimientos=None, saldo_libros="125.00"):
         ]
     contenido = "\n".join([
         "Número de Clientes, Nombre, Producto, Moneda, Saldo Inicial, Saldo en Libros, Retenidos y Diferidos, Saldo Disponible, Fecha",
-        f"2755, BENISA S.A., 900016874, QTZ, 100.00, {saldo_libros}, 0.00, {saldo_libros}, 30/06/2026",
+        f"2755, BENISA S.A., 900016874, QTZ, 100.00, {saldo_libros}, 0.00, {saldo_libros}, {fecha_cabecera}",
         "",
         "Detalle de Estado Bancario",
         "Fecha de Transacción, Referencia de Transacción, Código de Transacción, Descripción de Transacción, Débito de Transacción, Crédito de Transacción, Balance de Transacción",
@@ -85,3 +89,79 @@ def test_conciliacion_bac_incluye_todo_el_mes_y_usa_balance_de_movimientos(
     assert [fila["num"] for fila in resultado["depositos_no_ingresados"]] == [
         "LOCAL-1"
     ]
+
+
+@pytest.mark.parametrize(
+    "fecha_movimiento, fecha_cabecera, inicio, fin",
+    [
+        ("10/10/2026", "30/11/2026", "2026-10-01", "2026-10-31"),
+        ("10/12/2026", "31/01/2027", "2026-12-01", "2026-12-31"),
+        ("10/02/2024", "31/03/2024", "2024-02-01", "2024-02-29"),
+        ("10/02/2026", "", "2026-02-01", "2026-02-28"),
+        ("10/06/2026", "15/06/2026", "2026-06-01", "2026-06-15"),
+    ],
+)
+def test_periodo_bac_se_basa_en_movimientos_si_cabecera_es_de_otro_mes(
+    tmp_path, fecha_movimiento, fecha_cabecera, inicio, fin
+):
+    archivo = tmp_path / "bac.csv"
+    crear_estado_bac(
+        archivo,
+        movimientos=[f"{fecha_movimiento}, 1, DP, DEPOSITO, 0.00, 50.00, 150.00"],
+        fecha_cabecera=fecha_cabecera,
+    )
+
+    estado = analytics._leer_csv_bac(archivo)
+
+    assert estado["fecha_inicio"] == inicio
+    assert estado["fecha_fin"] == fin
+
+
+def test_periodo_bac_sin_movimientos_conserva_fecha_de_cabecera(tmp_path):
+    archivo = tmp_path / "bac.csv"
+    crear_estado_bac(archivo, movimientos=[], fecha_cabecera="30/11/2026")
+
+    estado = analytics._leer_csv_bac(archivo)
+
+    assert estado["fecha_inicio"] == "2026-11-01"
+    assert estado["fecha_fin"] == "2026-11-30"
+
+
+@pytest.mark.parametrize("credito", ["50.00", "malo", "0.00"])
+def test_periodo_bac_rechaza_movimientos_de_varios_meses(tmp_path, credito):
+    archivo = tmp_path / "bac.csv"
+    crear_estado_bac(
+        archivo,
+        movimientos=[
+            "10/10/2026, 1, DP, DEPOSITO, 0.00, 50.00, 150.00",
+            f"10/11/2026, 2, DP, OTRO MES, 0.00, {credito}, 200.00",
+        ],
+        fecha_cabecera="30/11/2026",
+    )
+
+    with pytest.raises(main.ErrorOperacion, match="movimientos de varios meses"):
+        analytics._leer_csv_bac(archivo)
+
+
+def test_conciliacion_bac_octubre_con_cabecera_de_noviembre(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cuenta_id = main.crear_cuenta_bancaria("BAC", "Operativa", "900016874", "BAC")
+    main.registrar_deposito_datos(
+        "50.00", "DEPOSITO", fecha="2026-10-10", numero="1", cuenta_id=cuenta_id
+    )
+    archivo = tmp_path / "bac.csv"
+    crear_estado_bac(
+        archivo,
+        movimientos=["10/10/2026, 1, DP, DEPOSITO, 0.00, 50.00, 150.00"],
+        fecha_cabecera="30/11/2026",
+    )
+
+    resultado = main.obtener_conciliacion(cuenta_id, archivo, "2026-10-31")
+
+    assert resultado["estado_cuenta"]["fecha_inicio"] == "2026-10-01"
+    assert resultado["estado_cuenta"]["fecha_fin"] == "2026-10-31"
+    assert resultado["estado_cuenta"]["saldo_final"] == Decimal("150.00")
+    assert resultado["depositos_no_ingresados"] == []
+    assert resultado["diferencias_depositos"] == []
+    with pytest.raises(main.ErrorOperacion, match="seleccionaste un corte al 2026-11-30"):
+        main.obtener_conciliacion(cuenta_id, archivo, "2026-11-30")
