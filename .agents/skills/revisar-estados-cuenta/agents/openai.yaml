@@ -1,0 +1,4 @@
+interface:
+  display_name: "Revisar estados de cuenta"
+  short_description: "Verifica períodos, movimientos y saldos bancarios"
+  default_prompt: "Usa $revisar-estados-cuenta para revisar los estados descargados y señalar incidencias antes de aprobarlos."
